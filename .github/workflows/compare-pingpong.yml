@@ -1,0 +1,48 @@
+name: compare-pingpong
+on:
+  push:
+    branches: [compare-pingpong]
+permissions:
+  contents: read
+jobs:
+  comparison:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        kafka: ["2.7.0", "2.8.1", "3.7.0"]
+    env:
+      KAFKA_VERSION: ${{ matrix.kafka }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache: false
+      - name: comparison
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$KAFKA_VERSION" != "3.7.0" ]]; then
+            sed -i "s/kafka:3.7.0/kafka:$KAFKA_VERSION/;s/kafka.security.authorizer.AclAuthorizer/kafka.security.auth.SimpleAclAuthorizer/" docker-compose.yml
+          fi
+          docker compose up -d
+          bash scripts/wait-for-kafka.sh
+          unset KAFKA_SKIP_NETTEST
+          git worktree add --detach /tmp/upstream HEAD~2
+          for round in 1 2 3 4 5; do
+            for tree in /tmp/upstream "$PWD"; do
+              log=/tmp/trial
+              echo "Trial $round on $(git -C "$tree" rev-parse --short HEAD)"
+              result=0
+              (cd "$tree" && go test -count=1 -race -timeout 2m -v -run '^TestConn$/^nettest$/^PingPong$' .) > "$log" 2>&1 || result=$?
+              grep -E -- '--- (PASS|FAIL): TestConn/nettest/PingPong' "$log" || { tail -20 "$log"; exit 1; }
+              if [[ $result != 0 ]]; then
+                grep -m1 'unexpected Read error' "$log" || { tail -20 "$log"; exit 1; }
+              fi
+            done
+          done

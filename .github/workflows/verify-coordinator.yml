@@ -1,0 +1,99 @@
+name: verify-coordinator
+on:
+  push:
+    branches: [verify-coordinator]
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache: false
+      - name: regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          go version
+          git diff --check HEAD~2 HEAD~1
+          test -z "$(gofmt -l transport{,_test}.go)"
+          git restore --source=HEAD~2 transport.go
+          if go test -race -v . -run '^TestSendRequestCoordinatorError$' 2>&1 | tee /tmp/base; then exit 1; fi
+          grep -F 'sent *offsetcommit.Request after failed coordinator lookup' /tmp/base
+          grep -F 'sent *endtxn.Request after failed coordinator lookup' /tmp/base
+          git restore transport.go
+          go test -race -count=30 -v . -run '^TestSendRequestCoordinatorError$'
+          go vet ./...
+  suites:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        kafka: ["2.7.0", "2.8.1", "3.7.0"]
+    env:
+      KAFKA_VERSION: ${{ matrix.kafka }}
+      KAFKA_SKIP_NETTEST: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache: false
+      - name: suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$KAFKA_VERSION" != "3.7.0" ]]; then
+            sed -i "s/kafka:3.7.0/kafka:$KAFKA_VERSION/;s/kafka.security.authorizer.AclAuthorizer/kafka.security.auth.SimpleAclAuthorizer/" docker-compose.yml
+          fi
+          docker compose up -d
+          bash scripts/wait-for-kafka.sh
+          docker compose ps
+          go test -timeout 20m -race -cover ./...
+          go test -tags=unsafe -timeout 20m -race -cover ./...
+  submodules:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache: false
+      - name: submodules
+        shell: bash
+        run: |
+          for path in $(find . -name go.mod -not -path './go.mod'); do
+            echo "$path"
+            (cd "$(dirname "$path")" && go test -race -cover ./...)
+          done
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache: false
+      - name: lint
+        shell: bash
+        run: |
+          go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run --timeout 10m

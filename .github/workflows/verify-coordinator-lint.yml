@@ -1,0 +1,26 @@
+name: verify-coordinator-lint
+on:
+  push:
+    branches: [verify-coordinator-lint]
+permissions:
+  contents: read
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache: false
+      - name: lint
+        shell: bash
+        run: |
+          set -euo pipefail
+          git merge-base origin/main HEAD
+          git diff --stat origin/main...HEAD
+          go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run --timeout 10m

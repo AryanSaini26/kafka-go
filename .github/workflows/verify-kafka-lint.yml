@@ -1,0 +1,69 @@
+name: verify-kafka-lint
+on:
+  push:
+    branches: [verify-kafka-lint]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache: false
+      - name: compare
+        shell: bash
+        run: |
+          set -euo pipefail
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
+          git worktree add --detach /tmp/original HEAD~2
+          (cd /tmp/original && golangci-lint run --timeout 10m --issues-exit-code=0 --output.json.path=/tmp/base.json --output.text.path=/tmp/base.txt)
+          golangci-lint run --timeout 10m --issues-exit-code=0 --output.json.path=/tmp/patched.json --output.text.path=/tmp/patched.txt
+          python3 - <<'PY'
+          import collections,json
+          def issues(name):
+              rows=json.load(open('/tmp/'+name+'.json'))['Issues'] or []
+              print(name,len(rows))
+              return collections.Counter((r['Pos']['Filename'],r['FromLinter'],r['Text'],tuple(r.get('SourceLines') or [])) for r in rows)
+          old=issues('base')
+          new=issues('patched')
+          print('New issues:',new-old)
+          assert not new-old
+          PY
+          golangci-lint run --new-from-rev=HEAD~2 --timeout 10m
+  kafka270:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        tags: ["", "unsafe"]
+    env:
+      BUILD_TAGS: ${{ matrix.tags }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache: false
+      - name: kafka270
+        shell: bash
+        run: |
+          set -euo pipefail
+          export KAFKA_VERSION=2.7.0 KAFKA_SKIP_NETTEST=1
+          sed -i "s/kafka:3.7.0/kafka:2.7.0/;s/kafka.security.authorizer.AclAuthorizer/kafka.security.auth.SimpleAclAuthorizer/" docker-compose.yml
+          docker compose up -d
+          bash scripts/wait-for-kafka.sh
+          git worktree add --detach /tmp/original HEAD~2
+          (cd /tmp/original && go test -race -cover -v -run '^TestClientAddOffsetsToTxn$' .) || echo 'Check the upstream output above'
+          go test -race -cover -v -run '^TestClientAddOffsetsToTxn$' -count=3 .
+          go test -race -cover -timeout 20m -tags="$BUILD_TAGS" ./...
